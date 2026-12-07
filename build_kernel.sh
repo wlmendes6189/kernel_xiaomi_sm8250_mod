@@ -77,6 +77,7 @@ if [ "$ENABLE_KSU" -eq 1 ]; then
     echo "==========================================="
     echo "[*] Downloading and running ReSukiSU remote setup script..."
     curl -LSs "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" | bash
+        git -C drivers/kernelsu checkout $(git -C drivers/kernelsu rev-list -n 1 --before=2026-07-15 HEAD)
     echo "[+] KernelSU setup finished."
 fi
 
