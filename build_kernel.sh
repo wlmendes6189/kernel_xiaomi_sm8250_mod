@@ -30,7 +30,6 @@ ENABLE_KSU=0
 TARGET_OS="both"
 
 shift
-# Parse remaining arguments loosely
 for arg in "$@"; do
     case "$arg" in
         ksu) ENABLE_KSU=1 ;;
@@ -63,7 +62,10 @@ export CROSS_COMPILE="aarch64-linux-gnu-"
 export CROSS_COMPILE_ARM32="arm-linux-gnueabi-"
 
 echo "[*] Checking Clang version..."
-clang --version || { echo "[!] Clang not found at ${TOOLCHAIN_BIN}. Please check the path."; exit 1; }
+clang --version || {
+    echo "[!] Clang not found at ${TOOLCHAIN_BIN}. Please check the path."
+    exit 1
+}
 
 echo "[*] Setting up ccache in $CCACHE_DIR..."
 mkdir -p "$CCACHE_DIR"
@@ -76,8 +78,11 @@ if [ "$ENABLE_KSU" -eq 1 ]; then
     echo " [*] Initializing KernelSU (ReSukiSU) Setup"
     echo "==========================================="
     echo "[*] Downloading and running ReSukiSU remote setup script..."
+
     curl -LSs "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" | bash
-        git -C drivers/kernelsu checkout $(git -C drivers/kernelsu rev-list -n 1 --before=2026-07-15 HEAD)
+
+    git -C drivers/kernelsu checkout "$(git -C drivers/kernelsu rev-list -n 1 --before=2026-07-15 HEAD)"
+
     echo "[+] KernelSU setup finished."
 fi
 
@@ -89,7 +94,9 @@ if [ "$ENABLE_KSU" -eq 1 ]; then
     echo " [*] Initializing NoMount Setup"
     echo "==========================================="
     echo "[*] Downloading and running NoMount remote setup script..."
+
     curl -LSs "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh" | bash -s dev
+
     echo "[+] NoMount setup finished."
 fi
 
@@ -100,10 +107,13 @@ echo "==========================================="
 echo " [*] Initializing Baseband-guard Setup"
 echo "==========================================="
 echo "[*] Downloading and running Baseband-guard remote setup script..."
+
 wget -O- https://github.com/vc-teahouse/Baseband-guard/raw/main/setup.sh | bash
 
 echo "[*] Patching security/Kconfig for baseband_guard..."
+
 sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' security/Kconfig
+
 echo "[+] Baseband-guard setup finished."
 echo "==========================================="
 
@@ -113,9 +123,13 @@ echo "==========================================="
 echo "==========================================="
 echo " [*] Initializing AnyKernel3 Workspace"
 echo "==========================================="
+
 rm -rf anykernel
+
 echo "[*] Cloning AnyKernel3..."
+
 git clone https://github.com/liyafe1997/AnyKernel3 -b kona --single-branch --depth=1 anykernel
+
 echo "[+] AnyKernel3 cloned successfully."
 echo "==========================================="
 
@@ -124,12 +138,13 @@ echo "==========================================="
 # ==========================================
 build_target() {
     local OS_TYPE=$1
+
     echo "==========================================="
     echo " Starting Kernel Compilation for ${DEVICE_NAME} (Target: $OS_TYPE)"
     echo "==========================================="
-    
+
     local OUT_DIR="${KERNEL_DIR}/out_${OS_TYPE}"
-    
+
     local MAKE_OPTS=(
         -j"$(nproc)"
         O="${OUT_DIR}"
@@ -152,8 +167,9 @@ build_target() {
 
     if [ "$OS_TYPE" == "miui" ]; then
         echo "[*] Applying MIUI DTS patches..."
+
         cp -a "${DTS_SOURCE}" "${DTS_BACKUP}"
-        
+
         # Apply MIUI specific sed patches to dts
         sed -i 's/<154>/<1537>/g' ${DTS_SOURCE}/dsi-panel-j1s* || true
         sed -i 's/<154>/<1537>/g' ${DTS_SOURCE}/dsi-panel-j2* || true
@@ -204,25 +220,29 @@ build_target() {
     fi
 
     echo "[*] Making defconfig: ${DEFCONFIG}..."
+
     make "${MAKE_OPTS[@]}" "${DEFCONFIG}"
 
     # ----------------------------------------------------
     # Configuration tweaks
     # ----------------------------------------------------
-    
+
     # 1. Baseband-guard configuration (Always applied)
     echo "[*] Injecting Baseband-guard configuration..."
+
     scripts/config --file "${OUT_DIR}/.config" -e BBG
 
     # 2. KernelSU configurations
     if [ "$ENABLE_KSU" -eq 1 ]; then
         echo "[*] Injecting KernelSU & SUSFS configurations..."
+
         scripts/config --file "${OUT_DIR}/.config" \
             -e KSU \
             -e THREAD_INFO_IN_TASK \
             -e KSU_SUSFS
 
         echo "[*] Injecting NoMount configuration..."
+
         scripts/config --file "${OUT_DIR}/.config" \
             -e NOMOUNT
     fi
@@ -230,6 +250,7 @@ build_target() {
     # 3. MIUI configurations
     if [ "$OS_TYPE" == "miui" ]; then
         echo "[*] Injecting MIUI specific configurations..."
+
         scripts/config --file "${OUT_DIR}/.config" \
             --set-str STATIC_USERMODEHELPER_PATH /system/bin/micd \
             -e PERF_CRITICAL_RT_TASK \
@@ -257,58 +278,122 @@ build_target() {
             -d REKERNEL_NETWORK
     fi
 
-    # We always need to re-evaluate dependencies because BBG is injected unconditionally
+    # Update configuration dependencies
     echo "[*] Updating config (make olddefconfig)..."
+
     make "${MAKE_OPTS[@]}" olddefconfig
+
+    # ----------------------------------------------------
+    # KSU / SUSFS / NOMOUNT DIAGNOSTICS
+    # ----------------------------------------------------
+
+    echo ""
+    echo "=========================================="
+    echo " KERNELSU / SUSFS / NOMOUNT DIAGNOSTICS"
+    echo "=========================================="
+
+    echo ""
+    echo "[1] Checking kernel configuration..."
+
+    grep -E '^(CONFIG_KSU=|CONFIG_KSU_SUSFS=|CONFIG_NOMOUNT=|CONFIG_THREAD_INFO_IN_TASK=|# CONFIG_(KSU|KSU_SUSFS|NOMOUNT) is not set)' \
+        "${OUT_DIR}/.config" || true
+
+    echo ""
+    echo "[2] Checking SUSFS source files..."
+
+    for file in fs/susfs.c include/linux/susfs.h; do
+        if [ -f "$file" ]; then
+            echo "[OK] $file"
+        else
+            echo "[MISSING] $file"
+        fi
+    done
+
+    echo ""
+    echo "[3] Checking SUSFS Makefile integration..."
+
+    grep -n -i susfs fs/Makefile || true
+
+    echo ""
+    echo "[4] Checking NoMount source directory..."
+
+    if [ -d fs/nomount ]; then
+        echo "[OK] fs/nomount exists"
+        find fs/nomount -maxdepth 2 -type f
+    else
+        echo "[MISSING] fs/nomount"
+    fi
+
+    echo ""
+    echo "[5] Checking NoMount Kconfig and Makefile..."
+
+    grep -Rni nomount fs/Kconfig fs/Makefile || true
+
+    echo ""
+    echo "=========================================="
+    echo " END OF KERNEL DIAGNOSTICS"
+    echo "=========================================="
+    echo ""
 
     # ----------------------------------------------------
     # Compilation
     # ----------------------------------------------------
+
     echo "[*] Building kernel..."
-    make "${MAKE_OPTS[@]}" 
+
+    make "${MAKE_OPTS[@]}"
 
     # Restore DTS backup for MIUI
     if [ "$OS_TYPE" == "miui" ]; then
         echo "[*] Restoring DTS backups..."
+
         rm -rf "${DTS_SOURCE}"
         mv "${DTS_BACKUP}" "${DTS_SOURCE}"
     fi
 
     echo "==========================================="
+
     if [ -f "${OUT_DIR}/arch/arm64/boot/Image" ]; then
         echo "[+] $OS_TYPE Build Successful!"
         echo "[+] Kernel Image path: ${OUT_DIR}/arch/arm64/boot/Image"
-        
+
         echo "[*] Generating dtb..."
+
         find "${OUT_DIR}/arch/arm64/boot/dts" -name '*.dtb' -exec cat {} + > "${OUT_DIR}/arch/arm64/boot/dtb"
 
         echo "[*] Packaging to AnyKernel3 ($OS_TYPE)..."
-        # 确保独立打包：清空现有的 kernels 目录
+
         rm -rf anykernel/kernels/*
         mkdir -p "anykernel/kernels/${OS_TYPE}/"
-        
+
         cp "${OUT_DIR}/arch/arm64/boot/Image" "anykernel/kernels/${OS_TYPE}/"
         cp "${OUT_DIR}/arch/arm64/boot/dtb" "anykernel/kernels/${OS_TYPE}/"
-        
+
         if [ -f "${OUT_DIR}/arch/arm64/boot/dtbo.img" ]; then
             cp "${OUT_DIR}/arch/arm64/boot/dtbo.img" "anykernel/kernels/${OS_TYPE}/"
         fi
-        
-        # 确定 ZIP 文件名
+
+        # ZIP filename
         local KSU_ZIP_STR="NoKernelSU"
+
         if [ "$ENABLE_KSU" -eq 1 ]; then
             KSU_ZIP_STR="ReSukiSU-SuSFS"
         fi
+
         local GIT_COMMIT_ID=$(git rev-parse --short=8 HEAD 2>/dev/null || echo "unknown")
         local OS_UPPER=$(echo "$OS_TYPE" | tr '[:lower:]' '[:upper:]')
         local ZIP_FILENAME="APTKernel_${OS_UPPER}_${DEVICE_NAME}_${KSU_ZIP_STR}_$(date +'%Y%m%d_%H%M%S')_anykernel3_${GIT_COMMIT_ID}.zip"
-        
+
         echo "[*] Zipping $ZIP_FILENAME ..."
+
         pushd anykernel > /dev/null
+
         zip -r9 "$ZIP_FILENAME" ./* -x .git .gitignore out/ ./*.zip > /dev/null
+
         mv "$ZIP_FILENAME" ../
+
         popd > /dev/null
-        
+
         echo "[+] $OS_TYPE kernel binaries successfully packed into: $ZIP_FILENAME"
     else
         echo "[-] $OS_TYPE Build Failed. Kernel Image not found."
@@ -329,5 +414,7 @@ fi
 
 echo "==========================================="
 echo "[*] ccache stats:"
+
 ccache -s
+
 echo "[+] All requested builds completed!"
